@@ -6,21 +6,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,17 +30,16 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.androidcraft.studio.core.CapabilityVerdict
 import com.androidcraft.studio.core.DeviceCapabilities
 import com.androidcraft.studio.data.DownloadState
-import com.androidcraft.studio.data.Modality
 import com.androidcraft.studio.data.ModelSpec
 import com.androidcraft.studio.ui.components.SectionCard
 import com.androidcraft.studio.ui.theme.CraftError
 import com.androidcraft.studio.ui.theme.CraftSuccess
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelsScreen(viewModel: ModelsViewModel = viewModel()) {
     val states by viewModel.downloadStates.collectAsStateWithLifecycle()
-    val token by viewModel.hfToken.collectAsStateWithLifecycle()
+    val grouped by viewModel.grouped.collectAsStateWithLifecycle()
+    val caps = viewModel.deviceCapabilities
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -53,36 +47,32 @@ fun ModelsScreen(viewModel: ModelsViewModel = viewModel()) {
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 16.dp),
     ) {
         item {
+            Text("Models", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text(
-                "Models",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
+                "Pick a model and tap download — everything runs on your device. No account, no " +
+                    "links to find. Models are matched to your phone's memory.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
 
-        item { DeviceCard(viewModel.deviceCapabilities) }
+        item { DeviceCard(caps) }
 
-        item {
-            SectionCard {
-                Text("Hugging Face token", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Some models are gated. Paste a read token to enable their download. Stored only on this device.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 6.dp),
-                )
-                OutlinedTextField(
-                    value = token,
-                    onValueChange = viewModel::onTokenChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("hf_… (optional)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                )
-            }
-        }
+        grouped.forEach { (modality, specs) ->
+            // Order by device fit (best first), largest-quality first; built-ins last.
+            val ordered = specs.sortedWith(
+                compareBy(
+                    { it.isBundled },
+                    { caps.canRun(it).ordinal },
+                    { -it.approxBytes },
+                ),
+            )
+            // Recommend the highest-quality downloadable model that still runs well.
+            val recommendedId = ordered.firstOrNull {
+                !it.isBundled && caps.canRun(it) == CapabilityVerdict.GOOD
+            }?.id
 
-        viewModel.grouped.forEach { (modality, specs) ->
             item {
                 Text(
                     modality.label,
@@ -91,12 +81,13 @@ fun ModelsScreen(viewModel: ModelsViewModel = viewModel()) {
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
-            items(specs.size) { index ->
-                val spec = specs[index]
+            items(ordered.size) { index ->
+                val spec = ordered[index]
                 ModelCard(
                     spec = spec,
                     state = states[spec.id] ?: DownloadState.NotDownloaded,
-                    verdict = viewModel.deviceCapabilities.canRun(spec),
+                    verdict = caps.canRun(spec),
+                    recommended = spec.id == recommendedId,
                     onDownload = { viewModel.download(spec) },
                     onCancel = { viewModel.cancel(spec) },
                     onDelete = { viewModel.delete(spec) },
@@ -126,6 +117,7 @@ private fun ModelCard(
     spec: ModelSpec,
     state: DownloadState,
     verdict: CapabilityVerdict,
+    recommended: Boolean,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
@@ -137,7 +129,10 @@ private fun ModelCard(
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(spec.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(spec.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (recommended) RecommendedBadge()
+                }
                 Text(
                     spec.publisher,
                     style = MaterialTheme.typography.labelSmall,
@@ -154,12 +149,9 @@ private fun ModelCard(
             modifier = Modifier.padding(top = 8.dp),
         )
 
-        Row(
-            modifier = Modifier.padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Row(modifier = Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!spec.isBundled) {
-                MetaChip("${spec.approxSizeLabel()}")
+                MetaChip(spec.approxSizeLabel())
                 if (spec.quantization.isNotEmpty()) MetaChip(spec.quantization)
                 MetaChip(spec.runtime.label)
                 if (spec.minRamBytes > 0) VerdictChip(verdict)
@@ -171,10 +163,7 @@ private fun ModelCard(
 
         if (state is DownloadState.Downloading) {
             Column(modifier = Modifier.padding(top = 12.dp)) {
-                LinearProgressIndicator(
-                    progress = { state.fraction },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                LinearProgressIndicator(progress = { state.fraction }, modifier = Modifier.fillMaxWidth())
                 Text(
                     "${(state.fraction * 100).toInt()}%",
                     style = MaterialTheme.typography.labelSmall,
@@ -222,11 +211,21 @@ private fun ActionSlot(
 }
 
 @Composable
+private fun RecommendedBadge() {
+    Surface(color = CraftSuccess.copy(alpha = 0.18f), shape = RoundedCornerShape(50)) {
+        Text(
+            "Best for your device",
+            style = MaterialTheme.typography.labelSmall,
+            color = CraftSuccess,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
 private fun MetaChip(text: String) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(50),
-    ) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(50)) {
         Text(
             text,
             style = MaterialTheme.typography.labelSmall,
